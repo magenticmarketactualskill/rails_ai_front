@@ -1,0 +1,226 @@
+@startuml RailsAiFront Architecture
+
+' Core Module
+package "RailsAiFront" {
+  class Configuration {
+    +default_small_model: String
+    +default_large_model: String
+    +enable_server_to_client: Boolean
+    +enable_client_to_server: Boolean
+    +max_concurrent_tasks: Integer
+    +task_timeout: Integer
+    +validate!()
+  }
+
+  class Engine {
+    +isolate_namespace()
+    +initializer()
+  }
+}
+
+' Stages Package
+package "RailsAiFront::Stages" {
+  abstract class BaseStage {
+    +name: String
+    +result: Result
+    +started_at: Time
+    +completed_at: Time
+    +execute(context): Result
+    +performed?(): Boolean
+    +success?(): Boolean
+    +failure?(): Boolean
+    +value(): Hash
+    +error(): Hash
+    +duration(): Float
+    +reset!()
+    +metadata(): Hash
+    #perform_work(context): Result
+    #preconditions_met?(context): Boolean
+  }
+
+  class ModelLoadingStage {
+    -model_name: String
+    #perform_work(context): Result
+  }
+
+  class PreprocessingStage {
+    #perform_work(context): Result
+    -sanitize_input(input): String
+    -truncate_input(input, max): String
+    -apply_template(input, template): String
+  }
+
+  class InferenceStage {
+    #perform_work(context): Result
+    -build_inference_params(): Hash
+  }
+
+  class PostprocessingStage {
+    #perform_work(context): Result
+    -extract_text(result): String
+    -apply_postprocessing(text): String
+  }
+
+  BaseStage <|-- ModelLoadingStage
+  BaseStage <|-- PreprocessingStage
+  BaseStage <|-- InferenceStage
+  BaseStage <|-- PostprocessingStage
+}
+
+' Tasks Package
+package "RailsAiFront::Tasks" {
+  abstract class BaseTask {
+    +id: String
+    +stages: Array<BaseStage>
+    +context: Hash
+    +status: Symbol
+    +add_stage(stage): BaseTask
+    +run(): Result
+    +run_conditional(): Result
+    +all_successful?(): Boolean
+    +any_failed?(): Boolean
+    +successful_results(): Array
+    +failed_results(): Array
+    +duration(): Float
+    +metadata(): Hash
+    +to_h(): Hash
+    #execute_stages(): Result
+    #determine_next_stage(result, index): Integer
+  }
+
+  class InferenceTask {
+    +prompt: String
+    +model_type: Symbol
+    -resolve_model_name(model): String
+  }
+
+  class AnalysisTask {
+    +text: String
+    +analysis_type: Symbol
+    -build_analysis_prompt(text, type): String
+  }
+
+  BaseTask <|-- InferenceTask
+  BaseTask <|-- AnalysisTask
+  BaseTask o-- BaseStage : contains
+}
+
+' Models Package
+package "RailsAiFront::Models" {
+  class ModelRegistry {
+    +{static} register(name, config)
+    +{static} find(name): ModelConfig
+    +{static} all(): Array<ModelConfig>
+    +{static} small_models(): Array
+    +{static} large_models(): Array
+  }
+
+  class ModelConfig {
+    +name: String
+    +model_id: String
+    +size: Symbol
+    +parameters: String
+    +quantization: String
+    +context_length: Integer
+    +capabilities: Array
+    +estimated_size_mb: Integer
+    +description: String
+    +small?(): Boolean
+    +large?(): Boolean
+    +supports?(capability): Boolean
+    +to_h(): Hash
+  }
+
+  ModelRegistry o-- ModelConfig : manages
+}
+
+' Channels Package
+package "RailsAiFront::Channels" {
+  abstract class BaseChannel {
+    #current_user(): User
+    #authorized?(): Boolean
+    #broadcast_to_user(data)
+    #broadcast_status(task_id, status)
+    #broadcast_error(task_id, error)
+    #broadcast_result(task_id, result)
+  }
+
+  class ServerToClientChannel {
+    +{static} dispatch(task, user, callback)
+    +receive_result(data)
+    +receive_progress(data)
+    +receive_error(data)
+  }
+
+  class ClientToServerChannel {
+    +request_task(data)
+    +send_intermediate_result(data)
+    +send_final_result(data)
+    +send_progress(data)
+    -create_task(type, params): BaseTask
+  }
+
+  BaseChannel <|-- ServerToClientChannel
+  BaseChannel <|-- ClientToServerChannel
+}
+
+' JavaScript Client
+package "JavaScript Client" {
+  class RailsAiFront {
+    +modelLoader: ModelLoader
+    +channelClient: ChannelClient
+    +taskExecutor: TaskExecutor
+    +initialize(options)
+    +checkCapabilities()
+    +requestTask(type, params)
+    +runInference(prompt, options)
+    +getAvailableModels()
+    +preloadModel(name)
+    +unloadModel(name)
+  }
+
+  class ModelLoader {
+    +initialize(config)
+    +loadModel(name): Model
+    +unloadModel(name)
+    +getLoadedModels(): Array
+    +isModelLoaded(name): Boolean
+  }
+
+  class ChannelClient {
+    +connect()
+    +on(event, callback)
+    +sendResult(taskId, success, result)
+    +sendProgress(taskId, progress, stage)
+    +requestTask(type, params)
+  }
+
+  class TaskExecutor {
+    +executeTask(taskData)
+    +executeStage(stage, context)
+    +runInferenceLocal(model, prompt)
+    +getActiveTasks(): Array
+  }
+
+  RailsAiFront o-- ModelLoader
+  RailsAiFront o-- ChannelClient
+  RailsAiFront o-- TaskExecutor
+}
+
+' Relationships
+Configuration --* Engine
+BaseTask ..> ModelRegistry : uses
+InferenceTask ..> ModelLoadingStage : creates
+InferenceTask ..> PreprocessingStage : creates
+InferenceTask ..> InferenceStage : creates
+InferenceTask ..> PostprocessingStage : creates
+ServerToClientChannel ..> BaseTask : dispatches
+ClientToServerChannel ..> InferenceTask : creates
+ClientToServerChannel ..> AnalysisTask : creates
+
+' Cross-platform communication
+ServerToClientChannel <--> ChannelClient : WebSocket
+ClientToServerChannel <--> ChannelClient : WebSocket
+TaskExecutor ..> ModelLoader : uses
+
+@enduml
